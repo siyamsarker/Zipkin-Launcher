@@ -1,0 +1,139 @@
+# Production-Ready Zipkin Deployment Stack
+# Optimized for 4 CPU cores and 8 GB RAM servers
+# Complete distributed tracing solution with persistent storage
+
+version: '3.8'
+
+services:
+  # Elasticsearch: High-performance backend storage for trace data
+  # Provides fast search and analytics capabilities for distributed traces
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    container_name: zipkin-elasticsearch
+    environment:
+      # Cluster Configuration: Single-node setup for simplified deployment
+      - discovery.type=single-node
+      # Security: Disabled for internal network (enable for internet-facing deployments)
+      - xpack.security.enabled=false
+      - xpack.security.enrollment.enabled=false
+      # Network: Allow connections from Docker network
+      - network.host=0.0.0.0
+      # Memory: Disable memory locking to prevent container startup issues
+      - bootstrap.memory_lock=false
+      # Identity: Cluster and node identification
+      - cluster.name=zipkin-cluster
+      - node.name=zipkin-node
+      # JVM Performance: Heap allocation optimized for 8GB server (25% allocation)
+      - "ES_JAVA_OPTS=-Xms1g -Xmx2g"
+      # Resource Optimization: Disable machine learning to save CPU and memory
+      - xpack.ml.enabled=false
+      # Performance Tuning: Optimized thread pools for moderate workloads
+      - thread_pool.write.queue_size=200
+      - thread_pool.search.queue_size=1000
+      # Logging: Reduce noise in logs for cleaner monitoring
+      - cluster.deprecation_indexing.enabled=false
+      # Operations: Allow easier index management operations
+      - action.destructive_requires_name=false
+    volumes:
+      # Data Persistence: Mount host directory for permanent trace storage
+      # :Z flag ensures proper SELinux labeling on RHEL/CentOS systems
+      - /data/elasticsearch:/usr/share/elasticsearch/data:Z
+    # Security: Run as elasticsearch user (UID 1000) for proper file permissions
+    user: "1000:1000"
+    # Ports: No external exposure for security (internal Docker network access only)
+    # expose:
+    #   - "9200"  # Internal access only
+    networks:
+      - zipkin-network
+    restart: unless-stopped
+    # Resource Management: Prevent OOM kills and ensure fair CPU allocation
+    deploy:
+      resources:
+        limits:
+          # Memory: 2.5GB total (2GB JVM heap + 0.5GB system overhead)
+          memory: 2560M
+          # CPU: 2 cores maximum (50% of server capacity)
+          cpus: '2.0'
+        reservations:
+          # Guaranteed Resources: Minimum allocation for stable performance
+          memory: 1536M
+          cpus: '1.0'
+    # Health Monitoring: Automated health checks for service reliability
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    # System Limits: Increase file descriptors for high-throughput operations
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+
+  # Zipkin: Distributed tracing server and web UI
+  # Collects, stores, and provides search interface for application traces
+  zipkin:
+    image: openzipkin/zipkin:3.5
+    container_name: zipkin-server
+    environment:
+      # Storage Backend: Configure Elasticsearch as the trace storage system
+      - STORAGE_TYPE=elasticsearch
+      - ES_HOSTS=elasticsearch:9200
+      # JVM Performance: Optimized for production workloads with G1 garbage collector
+      - JAVA_OPTS=-Xms512m -Xmx1536m -XX:+UseG1GC -XX:+UseStringDeduplication
+      # Self-Monitoring: Disable to reduce overhead and prevent trace loops
+      - ZIPKIN_SELF_TRACING_ENABLED=false
+      # Query Performance: Set reasonable timeout for complex trace queries
+      - ZIPKIN_QUERY_TIMEOUT=11s
+      # Web UI: Enable cross-origin requests for API access from different domains
+      - ZIPKIN_UI_CONFIG_CORS_ENABLED=true
+    ports:
+      # Web Interface: Zipkin UI and REST API access point
+      - "9411:9411"
+    volumes:
+      # Temporary Storage: Mount for temporary files and caching
+      - /data/zipkin-temp:/tmp
+    networks:
+      - zipkin-network
+    restart: unless-stopped
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+        restart: true
+    # Resource Management: Optimized allocation for trace processing
+    deploy:
+      resources:
+        limits:
+          # Memory: 2GB total for JVM and system processes
+          memory: 2048M
+          # CPU: 1.5 cores for trace ingestion and query processing
+          cpus: '1.5'
+        reservations:
+          # Guaranteed Resources: Minimum for stable operation
+          memory: 768M
+          cpus: '0.5'
+    # Service Health: Monitor Zipkin API availability
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:9411/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
+
+# Network Configuration: Isolated network for secure service communication
+networks:
+  zipkin-network:
+    driver: bridge
+    # IP Range: Custom subnet to prevent conflicts with host networking
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+# Volume Definitions: Docker-managed volumes for development/testing
+# Note: Production deployment uses bind mounts to /data for better control
+volumes:
+  elasticsearch-data:
+    driver: local
+  zipkin-temp:
+    driver: local
